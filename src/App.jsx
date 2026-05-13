@@ -35,6 +35,9 @@ const Ic = ({ n, sz = 18, col = T.moss, sw = 1.5 }) => {
     arrow:    <svg width={sz} height={sz} viewBox={v}><line {...a} x1="5" y1="12" x2="19" y2="12"/><polyline {...a} points="12 5 19 12 12 19"/></svg>,
     bottle:   <svg width={sz} height={sz} viewBox={v}><path {...a} d="M8 2h8M9 2v3.5C6.5 7 5 9.5 5 12v8a2 2 0 002 2h10a2 2 0 002-2v-8c0-2.5-1.5-5-4-6.5V2"/><path {...a} d="M5 14h14"/></svg>,
     link:     <svg width={sz} height={sz} viewBox={v}><path {...a} d="M10 13a5 5 0 007.54.54l3-3a5 5 0 00-7.07-7.07l-1.72 1.71"/><path {...a} d="M14 11a5 5 0 00-7.54-.54l-3 3a5 5 0 007.07 7.07l1.71-1.71"/></svg>,
+    chart:    <svg width={sz} height={sz} viewBox={v}><line {...a} x1="18" y1="20" x2="18" y2="10"/><line {...a} x1="12" y1="20" x2="12" y2="4"/><line {...a} x1="6" y1="20" x2="6" y2="14"/></svg>,
+    download: <svg width={sz} height={sz} viewBox={v}><path {...a} d="M21 15v4a2 2 0 01-2 2H5a2 2 0 01-2-2v-4"/><polyline {...a} points="7 10 12 15 17 10"/><line {...a} x1="12" y1="15" x2="12" y2="3"/></svg>,
+    copy:     <svg width={sz} height={sz} viewBox={v}><rect {...a} x="9" y="9" width="13" height="13" rx="2"/><path {...a} d="M5 15H4a2 2 0 01-2-2V4a2 2 0 012-2h9a2 2 0 012 2v1"/></svg>,
   };
   return icons[n] || null;
 };
@@ -484,6 +487,335 @@ function OndeTab() {
   );
 }
 
+
+/* ─── Relatorio Tab ─────────────────────────────────────── */
+function RelatorioTab({ diary, child, allergies }) {
+  const [sec, setSec] = useState("resumo");
+  const [aiText, setAiText] = useState("");
+  const [loading, setLoading] = useState(false);
+  const [copied, setCopied] = useState(false);
+
+  const allergenNames = allergies.map(id => DB[id]?.label || id).join(", ") || "não identificadas";
+
+  // ── helpers ──
+  const countSymptom = (s) => diary.filter(e => e.symptoms.includes(s)).length;
+  const last30 = diary.filter(e => {
+    const d = new Date(e.date), now = new Date();
+    return (now - d) / 86400000 <= 30;
+  });
+  const symptomTotals = {};
+  diary.forEach(e => e.symptoms.forEach(s => { symptomTotals[s] = (symptomTotals[s] || 0) + 1; }));
+  const topSymptoms = Object.entries(symptomTotals).sort((a,b) => b[1]-a[1]).slice(0,5);
+  const goodDays = diary.filter(e => e.symptoms.includes("Boa reação")).length;
+  const badDays = diary.filter(e => e.symptoms.some(s => s !== "Boa reação")).length;
+
+  // Build weekly data for mini chart (last 8 weeks)
+  const weeklyData = [];
+  for (let w = 7; w >= 0; w--) {
+    const start = new Date(); start.setDate(start.getDate() - w*7 - 7);
+    const end = new Date(); end.setDate(end.getDate() - w*7);
+    const entries = diary.filter(e => { const d = new Date(e.date); return d >= start && d < end; });
+    const reactions = entries.filter(e => e.symptoms.some(s => s !== "Boa reação")).length;
+    const good = entries.filter(e => e.symptoms.includes("Boa reação")).length;
+    weeklyData.push({ reactions, good, total: entries.length });
+  }
+  const maxWeek = Math.max(...weeklyData.map(w => w.reactions + w.good), 1);
+
+  const buildResumo = () => {
+    const lines = [];
+    lines.push(`RELATÓRIO — ${child?.name || "Bebê"} (${child ? (()=>{
+      const bd=new Date(child.birthDate),now=new Date();
+      let y=now.getFullYear()-bd.getFullYear(),m=now.getMonth()-bd.getMonth(),d=now.getDate()-bd.getDate();
+      if(d<0){m--;d+=new Date(now.getFullYear(),now.getMonth(),0).getDate();}
+      if(m<0){y--;m+=12;}
+      const tm=y*12+m;
+      return tm<12?(d>0?`${tm} meses e ${d} dias`:`${tm} meses`):(m>0?`${y} anos e ${m} meses`:`${y} anos`);
+    })() : ""})`);
+    lines.push(`Gerado em: ${new Date().toLocaleDateString("pt-BR")}`);
+    lines.push(`Sexo: ${child?.sex === "F" ? "Feminino" : "Masculino"}`);
+    lines.push("");
+    lines.push(`ALERGIAS CONFIRMADAS: ${allergenNames}`);
+    lines.push("");
+    lines.push(`HISTÓRICO — ${diary.length} registros no total`);
+    lines.push(`Últimos 30 dias: ${last30.length} registros`);
+    lines.push(`Dias com boa reação: ${goodDays}`);
+    lines.push(`Dias com reação adversa: ${badDays}`);
+    lines.push("");
+    if (topSymptoms.length > 0) {
+      lines.push("SINTOMAS MAIS FREQUENTES:");
+      topSymptoms.forEach(([s, n]) => lines.push(`  - ${s}: ${n}x`));
+      lines.push("");
+    }
+    lines.push("ÚLTIMOS 10 REGISTROS:");
+    diary.slice(0,10).forEach(e => {
+      lines.push(`  ${e.date}`);
+      if (e.symptoms.length) lines.push(`    Sintomas: ${e.symptoms.join(", ")}`);
+      if (e.foods) lines.push(`    Alimentação: ${e.foods}`);
+      if (e.note) lines.push(`    Obs: ${e.note}`);
+    });
+    return lines.join("
+");
+  };
+
+  const generateAI = async (type) => {
+    if (!diary.length) { setAiText("Sem registros no diário para gerar recomendações."); return; }
+    setLoading(true); setAiText("");
+    const resumo = buildResumo();
+    const prompts = {
+      pediatra: `Com base neste diário de saúde de um bebê com alergia alimentar, escreva um resumo clínico objetivo e conciso para apresentar ao pediatra/alergologista. Inclua: resumo das alergias, padrão de sintomas, frequência de reações, tendências observadas e pontos de atenção. Máximo 300 palavras. Tom profissional.
+
+${resumo}`,
+      dieta: `Com base neste histórico de saúde de um bebê com alergias a ${allergenNames}, elabore recomendações práticas de dieta de exclusão para a mãe e para a introdução alimentar do bebê. Considere os sintomas registrados. Seja específico e prático. Máximo 400 palavras.
+
+${resumo}`,
+    };
+    const text = await askClaude(
+      [{ role: "user", content: prompts[type] }],
+      "Você é nutricionista pediátrico especialista em alergias alimentares no Brasil. Responda em português, de forma clara e profissional."
+    );
+    setAiText(text);
+    setLoading(false);
+  };
+
+  const exportTxt = () => {
+    const text = buildResumo();
+    const blob = new Blob([text], { type: "text/plain;charset=utf-8" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url; a.download = `aplv-historico-${child?.name || "bebe"}-${new Date().toISOString().split("T")[0]}.txt`;
+    a.click(); URL.revokeObjectURL(url);
+  };
+
+  const copyText = () => {
+    navigator.clipboard.writeText(aiText).then(() => { setCopied(true); setTimeout(() => setCopied(false), 2000); });
+  };
+
+  const MiniBar = ({ value, max, color }) => (
+    <div style={{ flex: 1, display: "flex", flexDirection: "column", alignItems: "center", gap: 3 }}>
+      <div style={{ height: 60, display: "flex", alignItems: "flex-end", width: "100%" }}>
+        <div style={{ width: "100%", height: `${Math.max((value/max)*60, value > 0 ? 4 : 0)}px`, background: color, borderRadius: "3px 3px 0 0", transition: "height 0.3s" }} />
+      </div>
+    </div>
+  );
+
+  return (
+    <div>
+      <div style={{ padding: "20px 16px 0" }}>
+        <h2 style={{ fontFamily: ff.serif, fontSize: 22, color: T.forest, margin: "0 0 4px" }}>Relatório de {child?.name}</h2>
+        <p style={{ fontFamily: ff.sans, fontSize: 13, color: T.muted, margin: "0 0 16px" }}>Análise, resumos e exportação do histórico</p>
+
+        <div style={{ display: "flex", gap: 6, overflowX: "auto", paddingBottom: 4, marginBottom: 20 }}>
+          {[["resumo","Visão geral"],["graficos","Gráficos"],["pediatra","Para o médico"],["dieta","Dieta"],["exportar","Exportar"]].map(([id,l]) => (
+            <button key={id} onClick={() => { setSec(id); setAiText(""); }} style={{ padding: "8px 14px", borderRadius: 20, border: `1.5px solid ${sec===id ? T.moss : T.sand}`, background: sec===id ? T.moss : T.white, color: sec===id ? T.white : T.muted, fontWeight: 600, fontSize: 12, cursor: "pointer", fontFamily: ff.sans, whiteSpace: "nowrap", flexShrink: 0 }}>{l}</button>
+          ))}
+        </div>
+      </div>
+
+      <div style={{ padding: "0 16px 20px" }}>
+
+        {/* VISÃO GERAL */}
+        {sec === "resumo" && (
+          <div>
+            {diary.length === 0 ? (
+              <div style={{ textAlign: "center", padding: "40px 20px", color: T.muted, fontFamily: ff.sans, fontSize: 14 }}>Sem registros no diário ainda.</div>
+            ) : (
+              <>
+                <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 10, marginBottom: 16 }}>
+                  {[
+                    { label: "Total de registros", value: diary.length },
+                    { label: "Últimos 30 dias", value: last30.length },
+                    { label: "Dias com boa reação", value: goodDays },
+                    { label: "Dias com reação", value: badDays },
+                  ].map((s, i) => (
+                    <div key={i} style={{ background: T.white, borderRadius: 14, padding: "14px 14px", border: `1px solid ${T.sand}` }}>
+                      <p style={{ fontFamily: ff.sans, fontSize: 11, color: T.muted, margin: "0 0 6px", textTransform: "uppercase", letterSpacing: "0.08em" }}>{s.label}</p>
+                      <p style={{ fontFamily: ff.serif, fontSize: 26, color: T.forest, margin: 0, fontWeight: 700 }}>{s.value}</p>
+                    </div>
+                  ))}
+                </div>
+
+                {topSymptoms.length > 0 && (
+                  <div style={{ background: T.white, borderRadius: 14, padding: 16, border: `1px solid ${T.sand}`, marginBottom: 14 }}>
+                    <p style={{ fontFamily: ff.sans, fontSize: 11, color: T.muted, margin: "0 0 12px", textTransform: "uppercase", letterSpacing: "0.08em" }}>Sintomas mais frequentes</p>
+                    {topSymptoms.map(([s, n], i) => (
+                      <div key={i} style={{ marginBottom: 10 }}>
+                        <div style={{ display: "flex", justifyContent: "space-between", marginBottom: 4 }}>
+                          <span style={{ fontFamily: ff.sans, fontSize: 13, color: T.ink }}>{s}</span>
+                          <span style={{ fontFamily: ff.sans, fontSize: 12, color: T.muted }}>{n}x</span>
+                        </div>
+                        <div style={{ height: 6, background: T.sand, borderRadius: 3 }}>
+                          <div style={{ height: "100%", width: `${(n / (topSymptoms[0][1] || 1)) * 100}%`, background: s === "Boa reação" ? T.moss : T.terra, borderRadius: 3 }} />
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                )}
+
+                <div style={{ background: T.white, borderRadius: 14, padding: 16, border: `1px solid ${T.sand}` }}>
+                  <p style={{ fontFamily: ff.sans, fontSize: 11, color: T.muted, margin: "0 0 4px", textTransform: "uppercase", letterSpacing: "0.08em" }}>Alergias cadastradas</p>
+                  <p style={{ fontFamily: ff.sans, fontSize: 13, color: T.ink, lineHeight: 1.6, margin: 0 }}>{allergenNames}</p>
+                </div>
+              </>
+            )}
+          </div>
+        )}
+
+        {/* GRÁFICOS */}
+        {sec === "graficos" && (
+          <div>
+            {diary.length < 2 ? (
+              <div style={{ textAlign: "center", padding: "40px 20px", color: T.muted, fontFamily: ff.sans, fontSize: 14 }}>Adicione mais registros no diário para ver os gráficos.</div>
+            ) : (
+              <>
+                <div style={{ background: T.white, borderRadius: 14, padding: 16, border: `1px solid ${T.sand}`, marginBottom: 14 }}>
+                  <p style={{ fontFamily: ff.sans, fontSize: 11, color: T.muted, margin: "0 0 16px", textTransform: "uppercase", letterSpacing: "0.08em" }}>Reações por semana (últimas 8 semanas)</p>
+                  <div style={{ display: "flex", alignItems: "flex-end", gap: 4, height: 80, marginBottom: 8 }}>
+                    {weeklyData.map((w, i) => (
+                      <div key={i} style={{ flex: 1, height: "100%", display: "flex", flexDirection: "column", justifyContent: "flex-end", gap: 2 }}>
+                        {w.good > 0 && <div style={{ width: "100%", height: `${Math.max((w.good/maxWeek)*64, 4)}px`, background: T.moss, borderRadius: "3px 3px 0 0" }} />}
+                        {w.reactions > 0 && <div style={{ width: "100%", height: `${Math.max((w.reactions/maxWeek)*64, 4)}px`, background: T.terra, borderRadius: w.good > 0 ? 0 : "3px 3px 0 0" }} />}
+                        {w.total === 0 && <div style={{ width: "100%", height: 3, background: T.sand, borderRadius: 3 }} />}
+                      </div>
+                    ))}
+                  </div>
+                  <div style={{ display: "flex", gap: 14 }}>
+                    <div style={{ display: "flex", alignItems: "center", gap: 5 }}><div style={{ width: 10, height: 10, borderRadius: 2, background: T.moss }} /><span style={{ fontFamily: ff.sans, fontSize: 11, color: T.muted }}>Boa reação</span></div>
+                    <div style={{ display: "flex", alignItems: "center", gap: 5 }}><div style={{ width: 10, height: 10, borderRadius: 2, background: T.terra }} /><span style={{ fontFamily: ff.sans, fontSize: 11, color: T.muted }}>Reação adversa</span></div>
+                  </div>
+                </div>
+
+                <div style={{ background: T.white, borderRadius: 14, padding: 16, border: `1px solid ${T.sand}`, marginBottom: 14 }}>
+                  <p style={{ fontFamily: ff.sans, fontSize: 11, color: T.muted, margin: "0 0 14px", textTransform: "uppercase", letterSpacing: "0.08em" }}>Distribuição de sintomas</p>
+                  {topSymptoms.length === 0
+                    ? <p style={{ fontFamily: ff.sans, fontSize: 13, color: T.muted }}>Sem sintomas registrados.</p>
+                    : topSymptoms.map(([s, n], i) => (
+                      <div key={i} style={{ marginBottom: 10 }}>
+                        <div style={{ display: "flex", justifyContent: "space-between", marginBottom: 4 }}>
+                          <span style={{ fontFamily: ff.sans, fontSize: 13, color: T.ink }}>{s}</span>
+                          <span style={{ fontFamily: ff.sans, fontSize: 12, color: T.muted }}>{Math.round((n / diary.length) * 100)}% dos dias</span>
+                        </div>
+                        <div style={{ height: 8, background: T.sand, borderRadius: 4 }}>
+                          <div style={{ height: "100%", width: `${(n / diary.length) * 100}%`, background: s === "Boa reação" ? T.moss : T.terra, borderRadius: 4, transition: "width 0.5s" }} />
+                        </div>
+                      </div>
+                    ))
+                  }
+                </div>
+
+                <div style={{ background: T.white, borderRadius: 14, padding: 16, border: `1px solid ${T.sand}` }}>
+                  <p style={{ fontFamily: ff.sans, fontSize: 11, color: T.muted, margin: "0 0 12px", textTransform: "uppercase", letterSpacing: "0.08em" }}>Tendência geral</p>
+                  {(() => {
+                    const half = Math.floor(diary.length / 2);
+                    if (half < 2) return <p style={{ fontFamily: ff.sans, fontSize: 13, color: T.muted }}>Poucos dados para tendência.</p>;
+                    const recent = diary.slice(0, half).filter(e => e.symptoms.some(s => s !== "Boa reação")).length / half;
+                    const older = diary.slice(half).filter(e => e.symptoms.some(s => s !== "Boa reação")).length / half;
+                    const trend = recent < older ? "melhorando" : recent > older ? "piorando" : "estável";
+                    const trendColor = trend === "melhorando" ? T.moss : trend === "piorando" ? T.terra : T.warn;
+                    return (
+                      <div style={{ display: "flex", alignItems: "center", gap: 12 }}>
+                        <div style={{ width: 44, height: 44, borderRadius: "50%", background: trendColor + "22", display: "flex", alignItems: "center", justifyContent: "center" }}>
+                          <Ic n={trend === "melhorando" ? "check" : "warn"} sz={20} col={trendColor} />
+                        </div>
+                        <div>
+                          <p style={{ fontFamily: ff.sans, fontSize: 15, fontWeight: 600, color: trendColor, margin: "0 0 2px", textTransform: "capitalize" }}>{trend}</p>
+                          <p style={{ fontFamily: ff.sans, fontSize: 12, color: T.muted, margin: 0 }}>
+                            {trend === "melhorando" ? "Menos reações recentemente" : trend === "piorando" ? "Mais reações recentemente" : "Frequência estável"}
+                          </p>
+                        </div>
+                      </div>
+                    );
+                  })()}
+                </div>
+              </>
+            )}
+          </div>
+        )}
+
+        {/* PARA O MÉDICO */}
+        {sec === "pediatra" && (
+          <div>
+            <div style={{ background: "#EEF5F0", borderRadius: 12, padding: "12px 14px", fontSize: 12, fontFamily: ff.sans, color: T.moss, marginBottom: 16, lineHeight: 1.6 }}>
+              A IA gera um resumo clínico com base no diário para você apresentar ao pediatra ou alergologista.
+            </div>
+            {!aiText && !loading && (
+              <button onClick={() => generateAI("pediatra")} style={{ width: "100%", background: T.moss, color: T.white, border: "none", borderRadius: 12, padding: "14px 0", fontWeight: 600, fontSize: 14, cursor: "pointer", fontFamily: ff.sans }}>
+                Gerar resumo para o médico
+              </button>
+            )}
+            {loading && <p style={{ fontFamily: ff.sans, fontSize: 13, color: T.muted, textAlign: "center", padding: "24px 0" }}>Gerando resumo clínico…</p>}
+            {aiText && (
+              <div>
+                <div style={{ background: T.white, borderRadius: 14, padding: 16, border: `1px solid ${T.sand}`, marginBottom: 12 }}>
+                  <p style={{ fontFamily: ff.sans, fontSize: 13, color: T.ink, lineHeight: 1.75, whiteSpace: "pre-wrap", margin: 0 }}>{aiText}</p>
+                </div>
+                <div style={{ display: "flex", gap: 8 }}>
+                  <button onClick={copyText} style={{ flex: 1, background: T.white, color: T.moss, border: `1.5px solid ${T.moss}`, borderRadius: 12, padding: "11px 0", fontWeight: 600, fontSize: 13, cursor: "pointer", fontFamily: ff.sans, display: "flex", alignItems: "center", justifyContent: "center", gap: 6 }}>
+                    <Ic n="copy" sz={15} col={T.moss} /> {copied ? "Copiado!" : "Copiar texto"}
+                  </button>
+                  <button onClick={() => generateAI("pediatra")} style={{ flex: 1, background: T.moss, color: T.white, border: "none", borderRadius: 12, padding: "11px 0", fontWeight: 600, fontSize: 13, cursor: "pointer", fontFamily: ff.sans }}>
+                    Gerar novamente
+                  </button>
+                </div>
+              </div>
+            )}
+          </div>
+        )}
+
+        {/* DIETA */}
+        {sec === "dieta" && (
+          <div>
+            <div style={{ background: "#EEF5F0", borderRadius: 12, padding: "12px 14px", fontSize: 12, fontFamily: ff.sans, color: T.moss, marginBottom: 16, lineHeight: 1.6 }}>
+              Recomendações de dieta de exclusão para a mãe e de introdução alimentar para o bebê, baseadas no histórico registrado.
+            </div>
+            {!aiText && !loading && (
+              <button onClick={() => generateAI("dieta")} style={{ width: "100%", background: T.moss, color: T.white, border: "none", borderRadius: 12, padding: "14px 0", fontWeight: 600, fontSize: 14, cursor: "pointer", fontFamily: ff.sans }}>
+                Gerar recomendações de dieta
+              </button>
+            )}
+            {loading && <p style={{ fontFamily: ff.sans, fontSize: 13, color: T.muted, textAlign: "center", padding: "24px 0" }}>Analisando histórico e gerando recomendações…</p>}
+            {aiText && (
+              <div>
+                <div style={{ background: T.white, borderRadius: 14, padding: 16, border: `1px solid ${T.sand}`, marginBottom: 12 }}>
+                  <p style={{ fontFamily: ff.sans, fontSize: 13, color: T.ink, lineHeight: 1.75, whiteSpace: "pre-wrap", margin: 0 }}>{aiText}</p>
+                </div>
+                <div style={{ display: "flex", gap: 8 }}>
+                  <button onClick={copyText} style={{ flex: 1, background: T.white, color: T.moss, border: `1.5px solid ${T.moss}`, borderRadius: 12, padding: "11px 0", fontWeight: 600, fontSize: 13, cursor: "pointer", fontFamily: ff.sans, display: "flex", alignItems: "center", justifyContent: "center", gap: 6 }}>
+                    <Ic n="copy" sz={15} col={T.moss} /> {copied ? "Copiado!" : "Copiar texto"}
+                  </button>
+                  <button onClick={() => generateAI("dieta")} style={{ flex: 1, background: T.moss, color: T.white, border: "none", borderRadius: 12, padding: "11px 0", fontWeight: 600, fontSize: 13, cursor: "pointer", fontFamily: ff.sans }}>
+                    Gerar novamente
+                  </button>
+                </div>
+              </div>
+            )}
+          </div>
+        )}
+
+        {/* EXPORTAR */}
+        {sec === "exportar" && (
+          <div>
+            <div style={{ background: T.white, borderRadius: 14, padding: 16, border: `1px solid ${T.sand}`, marginBottom: 14 }}>
+              <p style={{ fontFamily: ff.sans, fontSize: 14, fontWeight: 600, color: T.ink, margin: "0 0 6px" }}>Histórico completo em texto</p>
+              <p style={{ fontFamily: ff.sans, fontSize: 13, color: T.muted, margin: "0 0 14px", lineHeight: 1.6 }}>
+                Exporta todos os {diary.length} registros com datas, sintomas, alimentação e observações em um arquivo de texto que você pode salvar ou enviar por WhatsApp.
+              </p>
+              <button onClick={exportTxt} style={{ width: "100%", background: T.moss, color: T.white, border: "none", borderRadius: 12, padding: "13px 0", fontWeight: 600, fontSize: 14, cursor: "pointer", fontFamily: ff.sans, display: "flex", alignItems: "center", justifyContent: "center", gap: 8 }}>
+                <Ic n="download" sz={17} col={T.white} sw={2} /> Baixar histórico (.txt)
+              </button>
+            </div>
+
+            <div style={{ background: T.white, borderRadius: 14, padding: 16, border: `1px solid ${T.sand}` }}>
+              <p style={{ fontFamily: ff.sans, fontSize: 14, fontWeight: 600, color: T.ink, margin: "0 0 6px" }}>Pré-visualizar</p>
+              <pre style={{ fontFamily: ff.sans, fontSize: 11, color: T.muted, margin: 0, whiteSpace: "pre-wrap", lineHeight: 1.7, maxHeight: 300, overflowY: "auto" }}>{buildResumo()}</pre>
+            </div>
+          </div>
+        )}
+
+      </div>
+    </div>
+  );
+}
+
 /* ─── Auth Screen ────────────────────────────────────────── */
 function AuthScreen({ onLogin }) {
   const [mode, setMode] = useState("login");
@@ -738,7 +1070,7 @@ export default function App() {
     { id: "foods", label: "Alimentos", icon: "leaf" },
     { id: "label", label: "Rótulo", icon: "tag" },
     { id: "diary", label: "Diário", icon: "cal" },
-    { id: "onde", label: "Comprar", icon: "cart" },
+    { id: "relatorio", label: "Relatório", icon: "chart" },
     { id: "mais", label: "Mais", icon: "dots" },
   ];
 
@@ -1021,6 +1353,9 @@ export default function App() {
 
       {/* ONDE */}
       {tab === "onde" && <OndeTab />}
+
+      {/* RELATORIO */}
+      {tab === "relatorio" && <RelatorioTab diary={diary} child={child} allergies={allergies} />}
 
       {/* MAIS */}
       {tab === "mais" && (
